@@ -1,0 +1,621 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>首都高パトロール連携シミュレーション</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;700;900&display=swap" rel="stylesheet">
+    <style>
+        body { font-family: 'Noto Sans JP', sans-serif; overflow: hidden; background-color: #111; user-select: none; }
+        .vms-text { font-family: 'Noto Sans JP', monospace; text-shadow: 0 0 15px currentColor; }
+        #canvas-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; }
+        ::-webkit-scrollbar { width: 6px; }
+        ::-webkit-scrollbar-track { background: #000; }
+        ::-webkit-scrollbar-thumb { background: #444; border-radius: 3px; }
+        select { -webkit-appearance: none; -moz-appearance: none; appearance: none; }
+    </style>
+</head>
+<body class="h-screen w-screen text-white bg-black flex gap-2 p-2">
+
+    <!-- ================= タイトル＆役割選択画面 ================= -->
+    <div id="startup-screen" class="absolute inset-0 z-50 flex flex-col items-center justify-center bg-black bg-opacity-95 backdrop-blur-md">
+        <h1 class="text-5xl md:text-7xl font-black text-white mb-10 tracking-widest text-center leading-tight">
+            首都高パトロール<br><span class="text-3xl md:text-5xl text-cyan-400">連携シミュレーションシステム</span>
+        </h1>
+        
+        <div id="role-selection" class="flex flex-wrap justify-center gap-6">
+            <button onclick="selectRole('mac')" class="w-72 p-6 bg-zinc-800 border-2 border-gray-600 rounded-xl hover:border-white transition-all flex flex-col items-center">
+                <span class="text-5xl mb-4">🖥️</span>
+                <span class="text-2xl font-bold">Mac (全面展望)</span>
+                <span class="text-sm text-gray-400 mt-2 text-center">ホストとして部屋を作成<br>3D描画・AI処理・メイン音声</span>
+            </button>
+            <button onclick="selectRole('ipad')" class="w-72 p-6 bg-zinc-800 border-2 border-gray-600 rounded-xl hover:border-white transition-all flex flex-col items-center">
+                <span class="text-5xl mb-4">📱</span>
+                <span class="text-2xl font-bold">iPad (計器・操作)</span>
+                <span class="text-sm text-gray-400 mt-2 text-center">クライアントとして接続<br>運転操作・計器表示</span>
+            </button>
+            <button onclick="selectRole('win')" class="w-72 p-6 bg-zinc-800 border-2 border-gray-600 rounded-xl hover:border-white transition-all flex flex-col items-center">
+                <span class="text-5xl mb-4">💻</span>
+                <span class="text-2xl font-bold">Win (管制卓)</span>
+                <span class="text-sm text-gray-400 mt-2 text-center">クライアントとして接続<br>CCTV監視・VMS操作・ログ</span>
+            </button>
+        </div>
+
+        <div id="join-form" class="hidden mt-8 flex flex-col items-center">
+            <p class="mb-2 text-yellow-400 font-bold text-xl">Mac画面に表示された部屋IDを入力</p>
+            <div class="flex gap-2">
+                <input type="text" id="host-id-input" placeholder="部屋ID" class="px-4 py-3 text-black font-bold text-xl rounded outline-none w-64 text-center uppercase">
+                <button onclick="joinRoom()" class="bg-cyan-500 text-white font-bold px-6 py-3 rounded text-xl hover:bg-cyan-400">接続</button>
+            </div>
+        </div>
+        
+        <div id="host-waiting" class="hidden mt-8 flex flex-col items-center">
+            <p class="text-xl font-bold mb-2">あなたの部屋ID</p>
+            <div class="bg-white text-black text-5xl font-black px-10 py-4 rounded tracking-widest select-all shadow-[0_0_20px_rgba(255,255,255,0.5)]" id="my-room-id">生成中...</div>
+            <p class="mt-4 text-cyan-400 font-bold text-xl" id="connection-status">メンバーの接続を待機中... (0人接続)</p>
+            <button onclick="startGameHost()" class="mt-10 bg-red-600 text-white font-bold px-12 py-5 rounded-full text-2xl hover:bg-red-500 shadow-[0_0_20px_rgba(255,0,0,0.6)] animate-pulse">
+                システム起動 (START)
+            </button>
+        </div>
+    </div>
+
+    <!-- ゲームオーバー/クリア用オーバーレイ -->
+    <div id="end-overlay" class="absolute inset-0 items-center justify-center bg-black bg-opacity-90 hidden z-40 flex-col backdrop-blur-sm transition-all duration-500">
+        <h1 id="end-title" class="text-7xl font-black mb-4 tracking-widest"></h1>
+        <p id="end-desc" class="text-3xl text-white font-bold mb-10"></p>
+        <button onclick="location.reload()" class="px-8 py-4 bg-white text-black font-black text-2xl rounded hover:bg-gray-300">システム再起動</button>
+    </div>
+
+    <!-- ================= ゲームUI領域 ================= -->
+    <!-- Mac (3D View) -->
+    <div id="view-mac" class="hidden w-full h-full rounded-xl overflow-hidden relative border border-gray-700">
+        <div id="canvas-container"></div>
+        <!-- 隠しCCTVキャンバス (画像データ生成用) -->
+        <div id="cctv1-canvas-container" class="absolute top-0 right-0 w-[256px] h-[144px] opacity-0 pointer-events-none"></div>
+        <div id="cctv2-canvas-container" class="absolute top-[150px] right-0 w-[256px] h-[144px] opacity-0 pointer-events-none"></div>
+    </div>
+
+    <!-- iPad (Dashboard) -->
+    <div id="view-ipad" class="hidden w-full h-full bg-[#1a1a1a] rounded-xl p-6 flex flex-col items-center justify-center border-4 border-[#333]">
+        <div class="flex flex-col items-center justify-center flex-1 w-full">
+            <div id="ipad-speed" class="text-[12rem] leading-none font-black text-white tracking-tighter tabular-nums drop-shadow-md">0<span class="text-6xl font-bold ml-2">km/h</span></div>
+            <div id="ipad-distance" class="text-4xl text-cyan-500 font-mono font-bold mt-2">0m / 5000m</div>
+            <div id="ipad-clock" class="text-6xl font-bold text-white tracking-widest mt-6 tabular-nums">--:--:--</div>
+        </div>
+        <div class="w-full max-w-4xl flex flex-col gap-4 mt-8 mb-4">
+            <div class="flex justify-center">
+                <button id="btn-siren" onclick="sendCommand('siren')" class="w-1/2 h-32 bg-zinc-800 border-2 border-zinc-600 text-white font-black text-4xl rounded-xl shadow-lg active:scale-95 transition-all">サイレン</button>
+            </div>
+            <div class="flex gap-4 h-32">
+                <button id="btn-winker-l" onclick="sendCommand('winker-l')" class="flex-1 bg-zinc-800 border-2 border-zinc-600 text-white font-black text-3xl rounded-xl shadow-lg active:scale-95 transition-all">左ウインカー</button>
+                <button id="btn-horn" onmousedown="sendCommand('horn', true)" onmouseup="sendCommand('horn', false)" onmouseleave="sendCommand('horn', false)" ontouchstart="sendCommand('horn', true)" ontouchend="sendCommand('horn', false)" class="flex-1 bg-zinc-800 border-2 border-zinc-600 text-white font-black text-3xl rounded-xl shadow-lg active:scale-95 transition-all">クラクション</button>
+                <button id="btn-winker-r" onclick="sendCommand('winker-r')" class="flex-1 bg-zinc-800 border-2 border-zinc-600 text-white font-black text-3xl rounded-xl shadow-lg active:scale-95 transition-all">右ウインカー</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Win (Control Desk) -->
+    <div id="view-win" class="hidden w-full h-full bg-[#111] p-2 flex flex-col border-2 border-gray-600">
+        <div class="flex border border-white h-20 bg-black shrink-0 mb-2">
+            <div class="w-1/2 flex items-center justify-center border-r border-white">
+                <span id="win-score" class="text-6xl font-black text-cyan-400 tabular-nums">100pt</span>
+            </div>
+            <div class="w-1/2 flex items-center justify-center">
+                <span id="win-clock" class="text-6xl font-bold text-white tabular-nums tracking-widest">--:--:--</span>
+            </div>
+        </div>
+
+        <div class="flex gap-2 h-[40%] min-h-[150px] mb-2">
+            <!-- レーダー -->
+            <div class="border border-white flex flex-col bg-black w-2/5 relative">
+                <div class="text-yellow-400 text-sm font-bold p-1 px-2 border-b border-white bg-black">レーダー</div>
+                <div class="flex-1 relative overflow-hidden">
+                    <div class="w-full h-px bg-gray-500 absolute top-[33%] left-0"></div>
+                    <div class="w-full h-px bg-gray-500 absolute top-[66%] left-0"></div>
+                    <div id="win-radar-sensor" class="w-5 h-5 bg-red-600 absolute left-[60%] transform -translate-y-1/2 -translate-x-1/2 hidden z-0"></div>
+                    <div id="win-radar-patrol" class="w-7 h-7 bg-yellow-400 rounded-full absolute left-[0%] transform -translate-y-1/2 -translate-x-1/2 transition-all duration-75 z-10"></div>
+                </div>
+            </div>
+
+            <!-- CCTV 2画面 -->
+            <div class="border border-white flex bg-black w-3/5">
+                <div class="w-1/2 border-r border-white flex flex-col">
+                    <div class="text-yellow-400 text-xs font-bold p-1 px-2 flex justify-between bg-[#111] border-b border-white">
+                        <span>CCTV 監視モニター</span>
+                        <select id="win-cctv-select" onchange="sendCommand('cctv', this.value)" class="bg-black text-yellow-400 font-bold border border-gray-600 rounded px-1 outline-none">
+                            <!-- JS動的生成 -->
+                        </select>
+                    </div>
+                    <div class="flex-1 bg-zinc-900 m-1 relative border border-gray-700 flex justify-center items-center overflow-hidden">
+                        <img id="win-cctv-img1" src="" class="w-full h-full object-cover">
+                        <div class="absolute top-2 right-2 flex items-center gap-1"><div class="w-2 h-2 rounded-full bg-red-500 animate-pulse"></div><span class="text-white text-[10px] font-black tracking-widest">REC</span></div>
+                    </div>
+                </div>
+                <div class="w-1/2 flex flex-col">
+                    <div class="text-yellow-400 text-xs font-bold p-1 px-2 bg-[#111] border-b border-white">パトロールカー映像</div>
+                    <div class="flex-1 bg-zinc-900 m-1 relative border border-gray-700 flex justify-center items-center overflow-hidden">
+                        <img id="win-cctv-img2" src="" class="w-full h-full object-cover">
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="flex gap-2 h-[25%] min-h-[100px] mb-2">
+            <div class="border border-white bg-black flex flex-col w-2/5">
+                <div class="text-yellow-400 text-xs font-bold p-1 px-2 border-b border-white">VMS操作</div>
+                <div class="grid grid-cols-2 grid-rows-2 gap-1 p-1 h-full">
+                    <button id="btn-vms-info" onclick="sendCommand('vms', '情報なし')" class="win-vms-btn bg-black border border-white text-white font-bold">情 報 な し</button>
+                    <button id="btn-vms-warn" onclick="sendCommand('vms', '事故注意')" class="win-vms-btn bg-black border border-yellow-500 text-yellow-500 font-bold">事 故 注 意</button>
+                    <button id="btn-vms-lane" onclick="sendCommand('vms', '車線規制')" class="win-vms-btn bg-black border border-red-500 text-red-500 font-bold">車 線 規 制</button>
+                    <button id="btn-vms-stop" onclick="sendCommand('vms', '通行止め')" class="win-vms-btn bg-black border border-red-500 text-red-500 font-bold">通 行 止 め</button>
+                </div>
+            </div>
+            <div class="border border-white bg-black flex-1 flex flex-col w-3/5">
+                <div class="text-yellow-400 text-xs font-bold p-1 px-2 border-b border-white">VMS 表示確認</div>
+                <div class="flex-1 flex items-center justify-center overflow-hidden m-1">
+                    <div id="win-vms-display" class="text-4xl md:text-5xl font-black tracking-widest vms-text text-white whitespace-nowrap">情報なし</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="border border-white bg-black flex flex-col flex-1 min-h-[100px]">
+            <div class="text-yellow-400 text-xs font-bold p-1 px-2 border-b border-white">管制ログ</div>
+            <div id="win-log" class="flex-1 overflow-y-auto p-2 text-xs md:text-sm font-mono flex flex-col gap-1"></div>
+        </div>
+    </div>
+
+    <!-- ================= スクリプト ================= -->
+    <script>
+        // ======= 状態管理 =======
+        let myRole = '';
+        let peer = null;
+        let connections = [];
+        let hostConnection = null;
+
+        const state = {
+            gameState: 'waiting', speed: 0, maxSpeed: 120, distance: 0, score: 100,
+            siren: false, winkerL: false, winkerR: false, horn: false, winkerTimer: 0,
+            currentLane: 1, currentVMS: '情報なし', cctvTargetDist: 0, vmsWarning: false, laneRestrictionPos: -1000,
+            event: { active: false, status: 'none', type: null, distance: 0, lane: 1, timeSinceEvent: 0, vmsJudged: false },
+            nextEventDistance: Math.floor(Math.random() * 800) + 1000
+        };
+
+        const keys = { w: false, a: false, s: false, d: false };
+
+        setInterval(() => {
+            const timeStr = new Date().toLocaleTimeString('ja-JP', { hour12: false });
+            document.getElementById('ipad-clock').innerText = timeStr;
+            document.getElementById('win-clock').innerText = timeStr;
+        }, 1000);
+
+        // ======= PeerJS (通信) =======
+        function selectRole(role) {
+            myRole = role;
+            document.getElementById('role-selection').classList.add('hidden');
+            if (role === 'mac') {
+                document.getElementById('host-waiting').classList.remove('hidden');
+                initHost();
+            } else {
+                document.getElementById('join-form').classList.remove('hidden');
+            }
+        }
+
+        function initHost() {
+            const roomId = 'SHUTO' + Math.floor(1000 + Math.random() * 9000);
+            peer = new Peer(roomId);
+            peer.on('open', id => document.getElementById('my-room-id').innerText = id);
+            peer.on('connection', conn => {
+                connections.push(conn);
+                document.getElementById('connection-status').innerText = `メンバー接続待機中... (${connections.length}人)`;
+                conn.on('data', data => handleClientCommand(data));
+                conn.on('close', () => connections = connections.filter(c => c !== conn));
+            });
+        }
+
+        function joinRoom() {
+            const hostId = document.getElementById('host-id-input').value.trim().toUpperCase();
+            if (!hostId) return alert('部屋IDを入力してください');
+            peer = new Peer();
+            peer.on('open', () => {
+                hostConnection = peer.connect(hostId);
+                hostConnection.on('open', () => {
+                    document.getElementById('join-form').innerHTML = '<p class="text-cyan-400 font-bold text-xl">Macと接続完了！<br>ホストが勤務開始するのをお待ちください...</p>';
+                });
+                hostConnection.on('data', data => {
+                    if (data.type === 'START_GAME') setupGameLayout();
+                    if (data.type === 'SYNC') updateClientUI(data);
+                    if (data.type === 'LOG') addLogClient(data.msg, data.level);
+                    if (data.type === 'SYNC_CCTV_SELECT' && myRole === 'win') {
+                        document.getElementById('win-cctv-select').value = data.value;
+                    }
+                    if (data.type === 'CCTV_IMG' && myRole === 'win') {
+                        document.getElementById('win-cctv-img1').src = data.img1;
+                        document.getElementById('win-cctv-img2').src = data.img2;
+                    }
+                    if (data.type === 'END_GAME') showEndScreen(data.title, data.desc, data.isClear);
+                });
+            });
+        }
+
+        function broadcast(data) { connections.forEach(conn => { if (conn.open) conn.send(data); }); }
+
+        function sendCommand(action, value = null) {
+            if (myRole === 'mac') handleClientCommand({ action, value });
+            else if (hostConnection && hostConnection.open) hostConnection.send({ type: 'COMMAND', action, value });
+        }
+
+        function handleClientCommand(data) {
+            if (state.gameState !== 'playing') return;
+            const act = data.action; const val = data.value;
+
+            if (act === 'siren') {
+                state.siren = !state.siren;
+                addLog(state.siren ? 'サイレン吹鳴を開始' : 'サイレンを停止', 'system');
+            }
+            if (act === 'winker-l') { state.winkerL = !state.winkerL; state.winkerR = false; state.winkerTimer = 0; }
+            if (act === 'winker-r') { state.winkerR = !state.winkerR; state.winkerL = false; state.winkerTimer = 0; }
+            if (act === 'horn') state.horn = val;
+            if (act === 'cctv') state.cctvTargetDist = parseInt(val);
+            if (act === 'vms') {
+                state.currentVMS = val;
+                if (val === '車線規制') state.laneRestrictionPos = state.distance;
+                addLog(`VMSを「${val}」に変更`, 'system');
+            }
+        }
+
+        function setupGameLayout() {
+            document.getElementById('startup-screen').classList.add('hidden');
+            if (myRole === 'mac') {
+                document.getElementById('view-mac').classList.remove('hidden');
+                document.getElementById('view-mac').style.display = 'block';
+            } else if (myRole === 'ipad') {
+                document.getElementById('view-ipad').classList.remove('hidden');
+                document.getElementById('view-ipad').style.display = 'flex';
+            } else if (myRole === 'win') {
+                document.getElementById('view-win').classList.remove('hidden');
+                document.getElementById('view-win').style.display = 'flex';
+                const sel = document.getElementById('win-cctv-select');
+                for(let i=0; i<=5000; i+=50) {
+                    const opt = document.createElement('option'); opt.value = i; opt.text = `CAM-${i}m ▼`; sel.appendChild(opt);
+                }
+            }
+        }
+
+        function updateClientUI(sync) {
+            if (myRole === 'ipad') {
+                document.getElementById('ipad-speed').innerHTML = `${sync.speed}<span class="text-6xl font-bold ml-2">km/h</span>`;
+                document.getElementById('ipad-distance').innerText = `${sync.distance}m / 5000m`;
+                const btnCol = (s, c) => s ? c : '#27272a';
+                document.getElementById('btn-siren').style.backgroundColor = btnCol(sync.siren, '#dc2626');
+                document.getElementById('btn-winker-l').style.backgroundColor = btnCol(sync.winkerL, '#16a34a');
+                document.getElementById('btn-winker-r').style.backgroundColor = btnCol(sync.winkerR, '#16a34a');
+                document.getElementById('btn-horn').style.backgroundColor = btnCol(sync.horn, '#ca8a04');
+            }
+            if (myRole === 'win') {
+                document.getElementById('win-score').innerText = `${sync.score}pt`;
+                document.getElementById('win-radar-patrol').style.left = `${sync.radarPatrol.x}%`;
+                document.getElementById('win-radar-patrol').style.top = sync.radarPatrol.lane === -1 ? '33%' : '66%';
+                
+                const rs = document.getElementById('win-radar-sensor');
+                if (sync.radarSensor.active) { rs.classList.remove('hidden'); rs.style.left = `${sync.radarSensor.x}%`; rs.style.top = sync.radarSensor.lane === -1 ? '33%' : '66%'; }
+                else rs.classList.add('hidden');
+
+                const vmsDisp = document.getElementById('win-vms-display');
+                const showVms = sync.vms === '車線規制' ? '情報なし' : sync.vms;
+                vmsDisp.innerText = showVms;
+                vmsDisp.className = `text-4xl md:text-5xl font-black tracking-widest vms-text whitespace-nowrap ${showVms==='情報なし'?'text-white':showVms==='事故注意'?'text-yellow-400':'text-red-500'}`;
+                
+                document.querySelectorAll('.win-vms-btn').forEach(b => b.classList.remove('bg-zinc-700'));
+                if(sync.vms === '情報なし') document.getElementById('btn-vms-info').classList.add('bg-zinc-700');
+                if(sync.vms === '事故注意') document.getElementById('btn-vms-warn').classList.add('bg-zinc-700');
+                if(sync.vms === '車線規制') document.getElementById('btn-vms-lane').classList.add('bg-zinc-700');
+                if(sync.vms === '通行止め') document.getElementById('btn-vms-stop').classList.add('bg-zinc-700');
+            }
+        }
+
+        function addLog(msg, level='normal') {
+            if(myRole === 'mac') {
+                addLogClient(msg, level);
+                broadcast({ type: 'LOG', msg, level });
+                if(level === 'alert' && sounds.chime) sounds.chime.triggerAttackRelease("C6", "8n");
+            }
+        }
+        function addLogClient(msg, level) {
+            const logBox = document.getElementById('win-log'); if(!logBox) return;
+            const time = new Date().toLocaleTimeString('ja-JP', { hour12: false });
+            const div = document.createElement('div');
+            div.className = `${level==='alert'?'text-red-500':level==='system'?'text-cyan-400 font-bold':'text-gray-400'} pb-1 border-b border-gray-800`;
+            div.innerText = `[${time}] ${msg}`;
+            logBox.appendChild(div); logBox.scrollTop = logBox.scrollHeight;
+        }
+
+        function showEndScreen(title, desc, isClear) {
+            const overlay = document.getElementById('end-overlay');
+            overlay.classList.remove('hidden'); overlay.classList.add('flex');
+            const t = document.getElementById('end-title'); t.innerText = title;
+            t.className = `text-7xl font-black mb-4 tracking-widest ${isClear ? 'text-cyan-400 drop-shadow-[0_0_20px_rgba(0,255,255,0.8)]' : 'text-red-500 drop-shadow-[0_0_20px_rgba(255,0,0,0.8)]'}`;
+            document.getElementById('end-desc').innerText = desc;
+        }
+
+        function endGame(title, desc, isClear = false) {
+            if(myRole !== 'mac') return;
+            state.gameState = isClear ? 'clear' : 'gameover'; state.speed = 0;
+            addLog(desc, isClear ? 'system' : 'alert');
+            showEndScreen(title, desc, isClear);
+            broadcast({ type: 'END_GAME', title, desc, isClear });
+            if(!isClear && sounds.crash) sounds.crash.start();
+        }
+
+        // ======= 音声 (Tone.js) =======
+        const sounds = {};
+        function initAudio() {
+            if(myRole !== 'mac') return;
+            Tone.start();
+            sounds.engine = new Tone.FMSynth({ harmonicity: 2, modulationIndex: 5, oscillator: { type: "sawtooth" }, modulation: { type: "square" }, envelope: { attack: 0.1, decay: 0.1, sustain: 1, release: 0.5 } }).toDestination();
+            sounds.siren = new Tone.Oscillator(960, "sine").connect(new Tone.Volume(-10).toDestination());
+            sounds.horn = new Tone.PolySynth(Tone.Synth, { oscillator: { type: "sawtooth" }, envelope: { attack: 0.01, decay: 0.1, sustain: 0.9, release: 0.2 } }).toDestination();
+            const crashVol = new Tone.Volume(5).toDestination();
+            sounds.crashBass = new Tone.MembraneSynth({ pitchDecay: 0.1, octaves: 10, envelope: { attack: 0.01, decay: 2, sustain: 0, release: 1 } }).connect(crashVol);
+            sounds.crashNoise = new Tone.NoiseSynth({ noise: { type: "brown" }, envelope: { attack: 0.01, decay: 1, sustain: 0 } }).connect(crashVol);
+            sounds.crashMetal = new Tone.MetalSynth({ frequency: 200, envelope: { attack: 0.001, decay: 1, release: 0.1 }, harmonicity: 5.1, modulationIndex: 32, resonance: 4000, octaves: 1.5 }).connect(crashVol);
+            sounds.crashGlass = new Tone.PolySynth(Tone.FMSynth).connect(crashVol);
+            sounds.crash = {
+                start: () => {
+                    sounds.crashBass.triggerAttackRelease("C1", "2n"); sounds.crashNoise.triggerAttackRelease("1n"); sounds.crashMetal.triggerAttackRelease("1n");
+                    for(let i=0; i<10; i++) setTimeout(() => sounds.crashGlass.triggerAttackRelease(Math.random() > 0.5 ? "C6" : "E6", "16n"), Math.random() * 300);
+                }
+            };
+            sounds.chime = new Tone.Synth().connect(new Tone.Volume(-5).toDestination());
+        }
+
+        // ======= Three.js =======
+        function startGameHost() {
+            initAudio(); broadcast({ type: 'START_GAME' }); setupGameLayout(); initThreeJS();
+            state.gameState = 'playing'; addLog('システム起動完了。勤務を開始します。', 'system');
+            
+            setInterval(() => {
+                if(state.gameState !== 'playing') return;
+                broadcast({
+                    type: 'SYNC', speed: Math.floor(state.speed), distance: Math.floor(state.distance), score: state.score,
+                    siren: state.siren, winkerL: state.winkerL, winkerR: state.winkerR, horn: state.horn, vms: state.currentVMS,
+                    radarPatrol: { x: Math.max(0, Math.min(100, (state.distance/5000)*100)), lane: state.currentLane },
+                    radarSensor: { active: state.event.active, x: Math.max(0, Math.min(100, (state.event.distance/5000)*100)), lane: state.event.lane }
+                });
+            }, 100);
+        }
+
+        function initThreeJS() {
+            if(myRole !== 'mac') return;
+            const cnt = document.getElementById('canvas-container');
+            const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x050505, 0.015);
+            const camera = new THREE.PerspectiveCamera(60, cnt.clientWidth/cnt.clientHeight, 0.1, 200); camera.position.set(2.2, 1.8, 0);
+            const renderer = new THREE.WebGLRenderer({ antialias: false }); renderer.setSize(cnt.clientWidth, cnt.clientHeight); cnt.appendChild(renderer.domElement);
+
+            // CCTV Renderers
+            const cctv1 = new THREE.WebGLRenderer({ antialias: false }); cctv1.setSize(256, 144); document.getElementById('cctv1-canvas-container').appendChild(cctv1.domElement);
+            const cctv2 = new THREE.WebGLRenderer({ antialias: false }); cctv2.setSize(256, 144); document.getElementById('cctv2-canvas-container').appendChild(cctv2.domElement);
+            const cctvCam = new THREE.PerspectiveCamera(50, 256/144, 0.1, 150);
+
+            scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+            const pLight = new THREE.PointLight(0xff0000, 0, 20); scene.add(pLight);
+
+            const tunnel = new THREE.Group(); scene.add(tunnel);
+            const mobs = new THREE.Group(); scene.add(mobs);
+            
+            // VMS Textures
+            const vmsMats = {};
+            ['情報なし', '事故注意', '車線規制', '通行止め'].forEach(txt => {
+                const cvs = document.createElement('canvas'); cvs.width=512; cvs.height=128;
+                const ctx = cvs.getContext('2d'); ctx.fillStyle='#111'; ctx.fillRect(0,0,512,128); ctx.strokeStyle='#222'; ctx.lineWidth=4; ctx.strokeRect(2,2,508,124);
+                ctx.font = 'bold 70px sans-serif'; ctx.textAlign='center'; ctx.textBaseline='middle';
+                ctx.fillStyle = txt==='情報なし'?'#fff':txt==='事故注意'?'#fbbf24':'#ef4444';
+                ctx.fillText(txt.split('').join(' '), 256, 64);
+                vmsMats[txt] = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cvs) });
+            });
+
+            const wallMat = new THREE.MeshLambertMaterial({ color: 0x555555, side: THREE.BackSide });
+            const roadMat = new THREE.MeshLambertMaterial({ color: 0x333333 });
+            const lineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+            const blackMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+
+            // トンネルフル生成
+            for(let i=0; i<8; i++) {
+                const b = new THREE.Group(); b.position.z = -i * 50;
+                const road = new THREE.Mesh(new THREE.PlaneGeometry(16, 50), roadMat); road.rotation.x = -Math.PI/2; b.add(road);
+                const sL = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 50), lineMat); sL.rotation.x = -Math.PI/2; sL.position.set(-5, 0.01, 0); b.add(sL);
+                const sR = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 50), lineMat); sR.rotation.x = -Math.PI/2; sR.position.set(5, 0.01, 0); b.add(sR);
+                for (let j=0; j<50; j+=6) { const c = new THREE.Mesh(new THREE.PlaneGeometry(0.2, 3), lineMat); c.rotation.x = -Math.PI/2; c.position.set(0, 0.01, -25 + j + 1.5); b.add(c); }
+                const tube = new THREE.Mesh(new THREE.CylinderGeometry(8, 8, 50, 16, 1, true, 0, Math.PI), wallMat); tube.rotation.x = Math.PI/2; b.add(tube);
+                if (i%2===0) { const fan = new THREE.Mesh(new THREE.CylinderGeometry(1, 1, 4, 16), new THREE.MeshLambertMaterial({color: 0x888})); fan.rotation.x=Math.PI/2; fan.position.set(0, 6, -25); b.add(fan); }
+                const light = new THREE.PointLight(0xffaa00, 0.8, 30); light.position.set(0, 6, -25); b.add(light);
+                const vms = new THREE.Mesh(new THREE.BoxGeometry(6, 1.5, 0.2), [blackMat,blackMat,blackMat,blackMat,vmsMats['情報なし'],blackMat]); vms.position.set(0, 4.5, -10); b.add(vms);
+                const cctvBase = new THREE.Mesh(new THREE.BoxGeometry(0.3,0.3,0.3), new THREE.MeshBasicMaterial({color:0x222})); cctvBase.position.set(4.5, 4.0, -25); b.add(cctvBase);
+                tunnel.add(b);
+            }
+
+            // 車生成関数
+            const createCar = (col, isPatrol) => {
+                const g = new THREE.Group();
+                const body = new THREE.Mesh(new THREE.BoxGeometry(2, 0.5, 4.5), new THREE.MeshLambertMaterial({color: col})); body.position.y=0.45; g.add(body);
+                const roof = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.4, 2.0), new THREE.MeshLambertMaterial({color: col})); roof.position.set(0, 0.9, -0.2); g.add(roof);
+                let tail = null, lamp = null;
+                if(isPatrol) { lamp = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.15, 0.4), new THREE.MeshBasicMaterial({color: 0x440000})); lamp.position.set(0, 1.15, -0.2); g.add(lamp); }
+                else { tail = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.2, 0.1), new THREE.MeshBasicMaterial({color: 0x550000})); tail.position.set(0, 0.55, -2.26); g.add(tail); }
+                return { mesh: g, tail, lamp };
+            };
+            const cctvPatrol = createCar(0xffcc00, true).mesh;
+
+            const clock = new THREE.Clock();
+            let obstacle = null, marker = null;
+            let targetCamX = 2.2;
+            let mobArr = [];
+            let lastMobDist = 0;
+            let sirenToggle = false, toneT = 0;
+
+            // CCTV転送ループ (2画面)
+            setInterval(() => {
+                if(state.gameState !== 'playing' || connections.length === 0) return;
+                const img1 = cctv1.domElement.toDataURL('image/jpeg', 0.4);
+                const img2 = cctv2.domElement.toDataURL('image/jpeg', 0.4);
+                broadcast({ type: 'CCTV_IMG', img1, img2 });
+            }, 250);
+
+            const animate = () => {
+                requestAnimationFrame(animate);
+                if(state.gameState !== 'playing') return;
+                const dt = Math.min(clock.getDelta(), 0.1);
+
+                if(keys.w) state.speed += 6 * dt; else if(keys.s) state.speed -= 15 * dt; else state.speed -= 3 * dt;
+                state.speed = Math.max(0, Math.min(state.maxSpeed, state.speed));
+                state.distance += (state.speed / 3.6) * dt;
+
+                if (state.speed > 1) { if(sounds.engine.state !== "started") sounds.engine.triggerAttack("C2"); sounds.engine.frequency.value = 50 + state.speed * 0.8; }
+                else if (sounds.engine.state === "started") sounds.engine.triggerRelease();
+
+                if (state.siren) {
+                    if (sounds.siren.state !== "started") sounds.siren.start();
+                    toneT += dt; if(toneT>0.6){ sirenToggle=!sirenToggle; sounds.siren.frequency.value=sirenToggle?960:770; toneT=0; }
+                    pLight.intensity = 3; pLight.color.setHex(sirenToggle ? 0xff0000 : 0x0000ff);
+                } else { if (sounds.siren.state === "started") sounds.siren.stop(); pLight.intensity = 0; }
+                pLight.position.copy(camera.position);
+
+                if(state.horn) { if (sounds.horn.state !== "started") sounds.horn.triggerAttack(["C4", "E4", "G4"]); } else sounds.horn.releaseAll();
+
+                // ヨー角ステアリング
+                if(state.speed > 5) { if(keys.a) targetCamX -= 4 * dt; if(keys.d) targetCamX += 4 * dt; }
+                targetCamX = Math.max(-5.2, Math.min(5.2, targetCamX));
+                const diffX = targetCamX - camera.position.x;
+                camera.position.x += diffX * 0.15;
+                camera.rotation.y += (-diffX * 0.2 - camera.rotation.y) * 0.1;
+                camera.rotation.z += (-diffX * 0.05 - camera.rotation.z) * 0.1;
+
+                if(Math.abs(camera.position.x) >= 4.8) { endGame("戦闘不能", "側壁に激突しました。"); return; }
+                
+                // ウインカー減点判定 (復活部分)
+                const actualLane = camera.position.x < 0 ? -1 : 1;
+                if(state.currentLane !== actualLane) {
+                    if(actualLane === 1 && !state.winkerR) { state.score -= 10; addLog('右ウインカー未点灯での車線変更: -10pt', 'alert'); }
+                    if(actualLane === -1 && !state.winkerL) { state.score -= 10; addLog('左ウインカー未点灯での車線変更: -10pt', 'alert'); }
+                    state.currentLane = actualLane;
+                }
+                const isStable = Math.abs(camera.position.x) > 1.5;
+                if(state.winkerL || state.winkerR) {
+                    if(isStable) {
+                        state.winkerTimer += dt;
+                        if(state.winkerTimer >= 10) {
+                            state.score -= 10; addLog('ウインカー消し忘れ: -10pt', 'alert');
+                            state.winkerL = false; state.winkerR = false; state.winkerTimer = 0;
+                        }
+                    }
+                } else {
+                    state.winkerTimer = 0;
+                }
+
+                // モブ車 AI
+                if(state.distance - lastMobDist > 80 && mobArr.length < 15 && Math.random() < 0.6) {
+                    const spawnD = state.distance + 400 + Math.random()*100;
+                    if(spawnD < 4900 && (!state.event.active || spawnD < state.event.distance - 20)) {
+                        const m = createCar(Math.random()<0.5?0xffffff:0x222222, false); mobs.add(m.mesh);
+                        const l = Math.random()<0.5?1:-1;
+                        mobArr.push({ mesh: m.mesh, tail: m.tail, dist: spawnD, lane: l, x: l*2.2, tx: l*2.2, spd: 60+Math.random()*20, stub: Math.random()<0.05, yield: false });
+                        lastMobDist = state.distance;
+                    }
+                }
+                for(let i=mobArr.length-1; i>=0; i--) {
+                    const m = mobArr[i]; let spd = m.spd, brk = false;
+                    if(state.event.active && m.lane===state.event.lane && state.event.distance - m.dist > 0 && state.event.distance - m.dist < 80) { spd = Math.max(0, (state.event.distance - m.dist - 15)*1.5); brk=true; }
+                    m.tail.material.color.setHex(brk?0xff0000:0x550000);
+                    m.dist += (spd/3.6)*dt;
+                    
+                    const dp = m.dist - state.distance;
+                    if(dp>0 && dp<150 && !m.yield && Math.abs(m.x - camera.position.x)<2 && state.siren) {
+                        if(!m.stub || (m.stub && state.horn && dp<80)) { m.yield=true; m.tx = m.x<0?2.2:-2.2; m.lane = m.x<0?1:-1; }
+                    }
+                    m.x += (m.tx - m.x)*1.5*dt; m.mesh.position.set(m.x, 0, -dp);
+                    if(dp>-3 && dp<3 && Math.abs(m.x - camera.position.x)<1.8) { endGame("戦闘不能", "一般車両に接触しました。"); return; }
+                    if(dp < -50 || m.dist > 5000) { mobs.remove(m.mesh); mobArr.splice(i,1); }
+                }
+
+                tunnel.children.forEach(b => { b.position.z += (state.speed/3.6)*dt; if(b.position.z > 50) b.position.z -= 400; });
+
+                if(!state.event.active && state.distance >= state.nextEventDistance) {
+                    state.event.active = true; state.event.type = Math.random()<0.6?'accident':'false_alarm';
+                    state.event.distance = state.distance + 800; state.event.lane = Math.random()<0.5?1:-1;
+                    addLog(`${Math.floor(state.event.distance)}m地点でセンサー反応。カメラを確認せよ。`, 'alert');
+                    
+                    const targetCCTV = Math.floor(state.event.distance/50)*50;
+                    state.cctvTargetDist = targetCCTV;
+                    broadcast({ type: 'SYNC_CCTV_SELECT', value: targetCCTV });
+
+                    if(state.event.type === 'accident') {
+                        obstacle = createCar(0x444444, false).mesh; obstacle.rotation.y = Math.PI/6; obstacle.position.x = state.event.lane * 2.2;
+                        marker = new THREE.Mesh(new THREE.ConeGeometry(0.5, 1, 16), new THREE.MeshBasicMaterial({color: 0xff0000})); marker.position.y=3; marker.rotation.x=Math.PI; obstacle.add(marker);
+                        scene.add(obstacle);
+                    }
+                }
+
+                if(state.event.active) {
+                    if(obstacle) {
+                        obstacle.position.z = -(state.event.distance - state.distance);
+                        if(marker) marker.material.color.setHex((Math.floor(clock.elapsedTime*4)%2===0)?0xff0000:0x550000);
+                        if(state.distance > state.event.distance) { endGame("戦闘不能", "事故車両に追突しました。"); return; }
+                    }
+                }
+
+                if(state.distance >= 5000) endGame("MISSION CLEAR", `走破！最終スコア: ${state.score}pt`, true);
+
+                renderer.render(scene, camera);
+
+                // --- CCTV 描画ルーチン ---
+                const renderCCTV = (ren, targetDist, isPatrolCam) => {
+                    cctvCam.position.set(4.0, 3.5, 0); cctvCam.lookAt(0, 0.5, -50);
+                    const origZs = [];
+                    tunnel.children.forEach((b, i) => {
+                        origZs.push(b.position.z);
+                        b.position.z = 50 - (targetDist % 50) - (i * 50);
+                        const vms = b.children.find(c => c.geometry && c.geometry.type==='BoxGeometry' && Array.isArray(c.material));
+                        if(vms) {
+                            const absD = targetDist + (i-1)*50;
+                            let mat = state.currentVMS; if(mat==='車線規制' && absD > state.laneRestrictionPos) mat = '情報なし';
+                            vms.material[4] = vmsMats[mat];
+                        }
+                    });
+                    mobArr.forEach(m => m.mesh.position.z = -(m.dist - targetDist));
+                    if(obstacle) obstacle.position.z = -(state.event.distance - targetDist);
+                    
+                    if(isPatrolCam) {
+                        const pd = -(state.distance - targetDist);
+                        if(pd > -200 && pd < 10) {
+                            cctvPatrol.position.set(camera.position.x, 0, pd); cctvPatrol.rotation.y = camera.rotation.y;
+                            const l = cctvPatrol.children.find(c=>c.geometry.type==='BoxGeometry'&&c.position.y===1.15);
+                            if(l) l.material.color.setHex(state.siren ? ((Math.floor(clock.elapsedTime*8)%2===0)?0xff0000:0x0000ff) : 0x440000);
+                            scene.add(cctvPatrol);
+                        }
+                    }
+                    
+                    ren.render(scene, cctvCam);
+
+                    // 撮影が終わったら必ずパトカーを消す（ディアボロ状態防止）
+                    if (cctvPatrol.parent) scene.remove(cctvPatrol);
+
+                    tunnel.children.forEach((b, i) => b.position.z = origZs[i]);
+                    mobArr.forEach(m => m.mesh.position.z = -(m.dist - state.distance));
+                    if(obstacle) obstacle.position.z = -(state.event.distance - state.distance);
+                };
+
+                renderCCTV(cctv1, state.cctvTargetDist, state.distance >= state.cctvTargetDist && state.distance < state.cctvTargetDist + 200);
+                const patrolCamDist = Math.floor(state.distance / 50) * 50;
+                renderCCTV(cctv2, patrolCamDist, true);
+            };
+
+            window.addEventListener('keydown', e => { const k = e.key.toLowerCase(); if(keys.hasOwnProperty(k)) keys[k] = true; });
+            window.addEventListener('keyup', e => { const k = e.key.toLowerCase(); if(keys.hasOwnProperty(k)) keys[k] = false; });
+            animate();
+        }
+    </script>
+</body>
+</html>
